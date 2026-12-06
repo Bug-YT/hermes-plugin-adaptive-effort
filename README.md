@@ -6,7 +6,7 @@ Three classifier backends (bge-m3 via Ollama, MiniLM via sentence-transformers,
 or a dependency-free heuristic) and nine model families are supported.
 
 **Status:** plugin manifest v2 with a real `llm_request` middleware (no
-monkeypatching of Hermes internals). 113 tests pass, `hermes plugins validate`
+monkeypatching of Hermes internals). 114 tests pass, `hermes plugins validate`
 and `hermes plugins doctor` pass, and request injection was verified end-to-end
 against a local OpenAI-compatible provider.
 
@@ -161,6 +161,11 @@ message's own effort is never lowered.
 
 The metrics line includes a `conversation:` signal, for example
 `conversation: previous=2 [max,low] -> max (mode=max)`.
+
+Cybersecurity example: after two max-effort questions (zero-trust architecture,
+threat model/penetration test), a short "Was ist ein VPN?" still routes to max
+with the default `max` mode, not low. Use `weighted` or `mean` if you prefer a
+softer blend that follows the mix of the whole history instead of a hard floor.
 
 ## Configuration
 

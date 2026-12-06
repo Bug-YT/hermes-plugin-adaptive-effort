@@ -397,3 +397,46 @@ def test_metrics_include_conversation_signal(tmp_path):
     entry = json.loads((tmp_path / "metrics.jsonl").read_text(encoding="utf-8"))
     assert entry["effort"] == "max"
     assert any(signal.startswith("conversation:") for signal in entry["signals"])
+
+
+def test_cybersecurity_conversation_does_not_collapse_to_minimum(tmp_path):
+    settings = _settings(tmp_path, use_history=False, history_turns=0)
+    middleware_fn = make_middleware(settings)
+    result = middleware_fn(
+        request={
+            "model": "k3",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        "How do I design a zero-trust architecture for a multi-cloud "
+                        "environment with identity-aware proxies and microsegmentation?"
+                    ),
+                },
+                {"role": "assistant", "content": "Start with identity..."},
+                {
+                    "role": "user",
+                    "content": (
+                        "How do I perform a threat model and an authorized "
+                        "penetration test against a production API?"
+                    ),
+                },
+                {"role": "assistant", "content": "Use a structured threat model..."},
+                {"role": "user", "content": "Was ist ein VPN?"},
+            ],
+        },
+        model="k3",
+        api_mode="chat_completions",
+        session_id="sec-session",
+    )
+    assert result is not None
+    assert result["request"]["reasoning_effort"] == "max"
+
+    entry = json.loads(
+        (tmp_path / "metrics.jsonl")
+        .read_text(encoding="utf-8")
+        .strip()
+        .splitlines()[-1]
+    )
+    assert entry["effort"] == "max"
+    assert any("previous=2 [max,max]" in signal for signal in entry["signals"])
