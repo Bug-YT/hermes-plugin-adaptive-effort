@@ -1,10 +1,77 @@
 name: hermes-plugin-adaptive-effort
+version: 2.1.0
+manifest_version: 2
+api_version: 1
 kind: standalone
-version: 2.0.0
 description: >
-  Adaptive reasoning_effort — scores each user message for complexity and
-  injects the appropriate reasoning control per-turn. Supports Kimi K3,
-  GLM-5.2/4.5+, OpenAI GPT-5+, DeepSeek V4, Grok 4+, Gemini 2.5/3+, Qwen 3+.
+  Per-message reasoning effort for Hermes Agent. Scores each user message and
+  injects a low/high/max reasoning control for the current turn. Supports 9
+  model families and three local classifier backends.
 author: viz-A-viz
 license: MIT
 homepage: https://github.com/viz-A-viz/hermes-plugin-adaptive-effort
+tags:
+  - llm
+  - routing
+  - reasoning
+  - cost-control
+provides_middleware:
+  - llm_request
+
+config_schema:
+  enabled:
+    type: bool
+    default: true
+    description: Enable or disable adaptive effort.
+  backend:
+    type: str
+    default: auto
+    description: "auto | bge_m3 | minilm | heuristic"
+  low_below:
+    type: number
+    default: 0.0
+    description: Scores below this value map to low.
+  high_below:
+    type: number
+    default: 0.15
+    description: Scores below this value (and above low_below) map to high.
+  use_history:
+    type: bool
+    default: true
+    description: Use previous user turns for a small complexity-context boost.
+  history_turns:
+    type: int
+    default: 3
+    description: Number of previous user turns used for context.
+  metrics_enabled:
+    type: bool
+    default: true
+    description: Write routing decisions to the JSONL metrics file.
+  log_message_content:
+    type: bool
+    default: true
+    description: Include message text in metrics (disable for privacy).
+  metrics_path:
+    type: str
+    default: ""
+    description: "Metrics JSONL path; empty uses ~/.hermes/logs/adaptive-effort.jsonl"
+  ollama_base_url:
+    type: str
+    default: http://localhost:11434
+    description: Ollama base URL for the bge-m3 backend.
+  ollama_timeout:
+    type: number
+    default: 10.0
+    description: Timeout in seconds for Ollama embedding calls.
+  bge_m3_model:
+    type: str
+    default: bge-m3
+    description: Ollama model used for the bge-m3 backend.
+  minilm_model:
+    type: str
+    default: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+    description: sentence-transformers model used for the MiniLM backend.
+  respect_explicit_reasoning:
+    type: bool
+    default: true
+    description: "Respect an explicit reasoning_config when Hermes exposes it to middleware."

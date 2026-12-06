@@ -1,220 +1,243 @@
 # Adaptive Effort Plugin for Hermes Agent
 
-Automatically adjusts reasoning effort **per message** based on task complexity.
-Simple questions get fast/cheap responses; complex tasks get full reasoning power.
+Per-message reasoning effort for Hermes Agent. Each user message is scored for
+complexity and a low/high/max reasoning control is injected for that turn only.
+Three classifier backends (bge-m3 via Ollama, MiniLM via sentence-transformers,
+or a dependency-free heuristic) and nine model families are supported.
 
-## How It Works
+**Status:** plugin manifest v2 with a real `llm_request` middleware (no
+monkeypatching of Hermes internals). 99 tests pass, `hermes plugins validate`
+and `hermes plugins doctor` pass, and request injection was verified end-to-end
+against a local OpenAI-compatible provider.
 
-1. Each incoming user message is scored for complexity
-2. The score maps to one of three tiers: **low**, **high**, or **max**
-3. The corresponding reasoning parameter is injected into the API request,
-   overriding the session-level default for that one turn only
+> **Known limitation (Hermes 0.23.6):** the `llm_request` middleware does not
+> receive an explicit `/reasoning` or `--reasoning` choice. The provider request
+> already carries the resolved default (`reasoning_effort: medium`), so the
+> plugin cannot distinguish an explicit override from the default and will
+> override it per message. `respect_explicit_reasoning` only takes effect when a
+> future Hermes version exposes `reasoning_config` in the request/context. See
+> [User override](#user-override--known-limitation).
 
-## Quick Start
+## What is modular here
 
-### Option A — bge-m3 (Default, Recommended)
+```
+adaptive_effort/
+  config.py            Settings, env/settings precedence, validation
+  middleware.py        llm_request callback + last-user-message extraction
+  classification/      Classifier interface, heuristic, embedding backends
+  scoring/             Deterministic heuristic scorer and scoring policy
+  providers/           Model-family registry + per-family request mappers
+  metrics.py           JSONL decision log
+  cli.py               analyze-metrics CLI
+__init__.py            Hermes entry point (thin)
+```
+
+The root `__init__.py` bootstraps the repo root on `sys.path` so the hyphenated
+directory name is still importable by tools that load the entry point as a
+top-level module. The implementation lives in the `adaptive_effort` package and
+can be imported, tested, or reused independently.
+
+## Install
+
+### From this repo (local development / testing)
+
+`hermes plugins install` does not accept a local path — it treats a path as
+owner/repo. For a local checkout, use a throwaway `HERMES_HOME` and a symlink:
 
 ```bash
-# 1. Install plugin
+cd ~/programming/python/hermes-plugin-adaptive-effort
+./install.sh --bge-m3        # or --minilm / --heuristic
+
+export HERMES_HOME="$HOME/.hermes/cache/scratch/arte-dev"
+mkdir -p "$HERMES_HOME/plugins"
+ln -s "$PWD" "$HERMES_HOME/plugins/adaptive-effort"
+HERMES_HOME="$HERMES_HOME" hermes plugins enable hermes-plugin-adaptive-effort
+HERMES_HOME="$HERMES_HOME" hermes chat --query "hello"
+```
+
+Replace the temp `HERMES_HOME` with your main profile if you want the plugin
+there; back up `config.yaml` first. Plugins are opt-in — enable it explicitly.
+
+### From GitHub
+
+```bash
 hermes plugins install viz-A-viz/hermes-plugin-adaptive-effort --enable
-
-# 2. Run the install script — checks Ollama, pulls bge-m3 model
-cd ~/.hermes/plugins/adaptive-effort
-./install.sh
-
-# 3. Restart Hermes
-hermes gateway restart
 ```
 
-**What this does:** Checks for Ollama, pulls the `bge-m3` embedding model
-(~568MB), and verifies it's responsive. The model runs locally — no API calls,
-no network on every request.
+Then restart Hermes (`hermes gateway restart` or relaunch the CLI).
 
-If Ollama is not installed, the script tells you how to get it:
-```bash
-curl -fsSL https://ollama.com/install.sh | sh
-```
-
-### Option B — MiniLM (Lite, Good Accuracy)
+### `install.sh`
 
 ```bash
-# 1. Install plugin
-hermes plugins install viz-A-viz/hermes-plugin-adaptive-effort --enable
-
-# 2. Install Python dependencies
-cd ~/.hermes/plugins/adaptive-effort
-./install.sh --minilm
-
-# 3. Restart Hermes
-hermes gateway restart
+./install.sh              # bge-m3 via Ollama (default, recommended)
+./install.sh --minilm     # sentence-transformers + numpy
+./install.sh --heuristic  # no setup, heuristic only
 ```
 
-**What this does:** Installs `sentence-transformers` + `numpy` via pip. The
-MiniLM model (~120MB) auto-downloads from HuggingFace Hub on the first request.
+It sets up the classifier backend, not the plugin itself. For MiniLM it runs
+`pip install --user`; the Hermes interpreter sees
+`~/.local/lib/python3.14/site-packages`. If you run Hermes in a venv, install
+the dependencies into that environment instead.
 
-### Option C — Heuristic Only (Zero Dependencies)
-
-```bash
-# Just install and restart — nothing else needed
-hermes plugins install viz-A-viz/hermes-plugin-adaptive-effort --enable
-hermes gateway restart
-```
-
-Works immediately. Pure-Python scorer, instant (<1ms).
-
-## Backends (Auto-Detected)
-
-The plugin tries backends in priority order and uses the first one available:
-
-### 1. bge-m3 via Ollama (Default, Recommended)
-
-Best accuracy. Zero Python dependencies — uses Ollama's HTTP API.
-
-**Prerequisites:**
-```bash
-# Install Ollama and pull the model
-ollama pull bge-m3
-```
-
-- 1024-dim embeddings, best class separation
-- ~50ms per prediction on Raspberry Pi 5
-- ~1.1GB RAM for the model
-- The model must be pulled separately — this plugin only ships the
-  reference embeddings (337KB), not the model itself
-
-### 2. MiniLM via sentence-transformers (Lite Mode)
-
-Good accuracy. Falls back here if Ollama/bge-m3 is not available.
-
-**Prerequisites:**
-```bash
-pip install sentence-transformers numpy
-```
-
-- 384-dim embeddings, good accuracy
-- Model (~120MB) auto-downloads from HuggingFace Hub on first use
-- ~60-200ms per prediction on Raspberry Pi 5
-- ~500MB RAM
-
-Force this backend with: `ADAPTIVE_EFFORT_BACKEND=minilm`
-
-### 3. Heuristic Scorer (Fallback)
-
-Always available. Pure Python, zero dependencies.
-
-- 7-dimension complexity analysis (code presence, reasoning markers, etc.)
-- Instant (<1ms)
-- Zero RAM overhead
-- Good enough for most use cases
-
-Force this backend with: `ADAPTIVE_EFFORT_BACKEND=heuristic`
-
-### Backend Comparison
+## Backends
 
 | Backend | Accuracy | Latency (Pi 5) | RAM | Dependencies |
 |---|---|---|---|---|
-| **bge-m3** | Best | ~50ms | ~1.1GB | Ollama + `ollama pull bge-m3` |
-| **MiniLM** | Good | ~60-200ms | ~500MB | `pip install sentence-transformers` |
+| **bge-m3 via Ollama** | Best | ~50ms | ~1.1 GB | Ollama + `ollama pull bge-m3` |
+| **MiniLM** (sentence-transformers) | Good | ~60–200ms | ~500 MB | `pip install sentence-transformers numpy` |
 | **Heuristic** | Baseline | <1ms | 0 | None |
 
-### Manual Backend Override
+- **bge-m3** is 1024-dimensional, needs Ollama running and the model pulled.
+  The repo ships reference embeddings, not the model.
+- **MiniLM** is 384-dimensional and auto-downloads from Hugging Face on first
+  use.
+- **Heuristic** is always available, pure Python, and dependency-free.
 
-Set an environment variable to force a specific backend:
+Force a backend with `ADAPTIVE_EFFORT_BACKEND=bge_m3|minilm|heuristic`
+(`auto` tries bge-m3, then MiniLM, then heuristic).
 
-```bash
-# In ~/.hermes/.env or your shell profile
-ADAPTIVE_EFFORT_BACKEND=bge_m3    # force bge-m3
-ADAPTIVE_EFFORT_BACKEND=minilm    # force MiniLM
-ADAPTIVE_EFFORT_BACKEND=heuristic # force heuristic only
-```
+## Supported model families
 
-If unset, the plugin auto-detects (recommended).
-
-## Supported Models
-
-| Model Family | Low Effort | High Effort | Max Effort |
+| Model family | Low | High | Max |
 |---|---|---|---|
-| **Kimi K3** | thinking off | `reasoning_effort: high` | `reasoning_effort: max` |
-| **GLM-5.2** | thinking off | `reasoning_effort: high` | `reasoning_effort: max` |
-| **GLM-4.5+** | thinking off | thinking on | thinking on |
-| **OpenAI GPT-5+** | `reasoning_effort: minimal` | `reasoning_effort: medium` | `reasoning_effort: high` |
-| **DeepSeek V4** | thinking off | `reasoning_effort: high` | `reasoning_effort: max` |
-| **Grok 4+** | `reasoning.effort: low` | `reasoning.effort: high` | `reasoning.effort: high` |
-| **Gemini 2.5** | `thinkingBudget: 128` | `thinkingBudget: 8192` | `thinkingBudget: 24576` |
-| **Gemini 3+** | `thinkingLevel: low` | `thinkingLevel: medium` | `thinkingLevel: high` |
-| **Qwen 3+** | `enable_thinking: false` | `enable_thinking: true` | `enable_thinking: true` |
+| Kimi K3 | thinking off | `reasoning_effort: high` | `reasoning_effort: max` |
+| GLM-5.2 | thinking off | `reasoning_effort: high` | `reasoning_effort: max` |
+| GLM-4.5+ | thinking off | thinking on | thinking on |
+| OpenAI GPT-5+ | `reasoning_effort: minimal` | `reasoning_effort: medium` | `reasoning_effort: high` |
+| DeepSeek V4 | thinking off | `reasoning_effort: high` | `reasoning_effort: max` |
+| Grok 4+ | `reasoning.effort: low` | `reasoning.effort: high` | `reasoning.effort: high` |
+| Gemini 2.5 | `thinkingBudget: 128` | `thinkingBudget: 8192` | `thinkingBudget: 24576` |
+| Gemini 3+ | `thinkingLevel: low` | `thinkingLevel: medium` | `thinkingLevel: high` |
+| Qwen 3+ | `enable_thinking: false` | `enable_thinking: true` | `enable_thinking: true` |
 
-Don't see your model? The plugin silently skips unsupported models — no errors,
-no interference. Add support by editing `_model_family()` in `__init__.py`.
+Unsupported models are skipped silently — no errors, no interference. The
+registry order matters: specific families (GLM-5.2, Kimi) are tested before
+their catch-alls.
 
-## How It Decides
+## How the decision is made
 
-### Embedding Backend (bge-m3 / MiniLM)
+**Heuristic scorer** — eight additive signals, clamped to `[-1, 1]`:
 
-Compares the incoming message against 90 pre-encoded reference texts across three
-complexity tiers (low/high/max). Uses cosine similarity with top-K aggregation
-and a margin check for ambiguous cases.
-
-### Heuristic Backend
-
-Scores on 7 dimensions:
-
-| Dimension | What it looks for | Score impact |
+| Dimension | Looks for | Impact |
 |---|---|---|
-| Token count | Very short (<15 words) vs long (>150) | -0.05 to +0.15 |
-| Code presence | Keywords, code blocks, file paths | +0.05 to +0.25 |
-| Reasoning markers | "analyze", "compare", "step by step", "debug" | +0.10 to +0.30 |
-| Technical terms | API, docker, git, database, architecture | +0.08 to +0.15 |
-| Simple indicators | Greetings, "what is", "thanks" | -0.05 to -0.20 |
-| Multi-step patterns | "first...then", numbered steps | +0.08 to +0.15 |
-| Complex task verbs | "implement", "create", "deploy", "migrate" | +0.15 to +0.30 |
+| Length | <15 words, >150, >400 | −0.05 … +0.15 |
+| Code | code syntax/terms, code blocks, file paths | +0.05 … +0.25 |
+| Reasoning markers | "analyze", "compare", "step by step", "debug" | +0.10 … +0.30 |
+| Technical terms | API, docker, git, database, architecture | +0.08 … +0.15 |
+| Simple indicators | greetings, "what is", "thanks" | −0.05 … −0.20 |
+| Multi-step patterns | "first…then", numbered steps | +0.08 … +0.15 |
+| Complex task verbs | "implement", "create", "deploy", "migrate" | +0.15 … +0.30 |
+| Questions | 3+ questions | +0.10 |
 
-**Bilingual** — keyword lists include both English and Russian phrases.
+Previous user turns add a small +0.05 context boost when they were complex.
+Keyword lists are bilingual (English/Russian).
 
-Final score maps to effort tier:
+**Embedding backends** compare the message against pre-encoded reference texts
+for the three tiers, aggregate the top matches, and use a margin check for
+ambiguous cases.
 
-| Score | Effort | Meaning |
+**Policy:** score `< low_below` → low, `< high_below` → high, otherwise max.
+Defaults: `low_below = 0.0`, `high_below = 0.15`. Both are configurable per
+environment or plugin settings.
+
+## Configuration
+
+Environment variables take precedence over plugin settings; plugin settings
+take precedence over defaults.
+
+| Setting | Environment variable | Default |
 |---|---|---|
-| < 0.0 | `low` | Fast response, minimal/no reasoning tokens |
-| 0.0 – 0.15 | `high` | Standard reasoning |
-| > 0.15 | `max` | Full reasoning power |
+| Enabled | `ADAPTIVE_EFFORT_ENABLED` | `true` |
+| Backend | `ADAPTIVE_EFFORT_BACKEND` | `auto` |
+| Low threshold | `ADAPTIVE_EFFORT_LOW_BELOW` | `0.0` |
+| High threshold | `ADAPTIVE_EFFORT_HIGH_BELOW` | `0.15` |
+| History turns | `ADAPTIVE_EFFORT_HISTORY_TURNS` | `3` |
+| Metrics enabled | `ADAPTIVE_EFFORT_METRICS_ENABLED` | `true` |
+| Log message text | `ADAPTIVE_EFFORT_LOG_MESSAGE_CONTENT` | `true` |
+| Metrics path | `ADAPTIVE_EFFORT_METRICS_PATH` | `~/.hermes/logs/adaptive-effort.jsonl` |
+| Ollama URL | `ADAPTIVE_EFFORT_OLLAMA_BASE_URL` | `http://localhost:11434` |
+| Ollama timeout | `ADAPTIVE_EFFORT_OLLAMA_TIMEOUT` | `10.0` |
+| bge-m3 model | `ADAPTIVE_EFFORT_BGE_M3_MODEL` | `bge-m3` |
+| MiniLM model | `ADAPTIVE_EFFORT_MINILM_MODEL` | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` |
+| Respect explicit reasoning | `ADAPTIVE_EFFORT_RESPECT_EXPLICIT_REASONING` | `true` (no-op on 0.23.6) |
 
-## User Override
-
-If you explicitly set a reasoning level via `/reasoning high` or
-`agent.reasoning_effort` in config.yaml, the plugin **respects your choice**
-and does not override for that session.
+The full schema is in `plugin.yaml`; `hermes plugins validate .` checks that the
+manifest, config shape, middleware declaration, and registrations agree.
 
 ## Metrics
 
-Every routing decision is logged to `~/.hermes/logs/adaptive-effort.jsonl`.
+Every routing decision is appended to the metrics file (default
+`~/.hermes/logs/adaptive-effort.jsonl`). Each line contains the session, model,
+message length, score, signals, chosen effort, whether a value was injected, and
+the backend. Disable message content with
+`ADAPTIVE_EFFORT_LOG_MESSAGE_CONTENT=false`.
 
 ```bash
-python3 ~/.hermes/plugins/adaptive-effort/analyze_metrics.py           # summary
-python3 ~/.hermes/plugins/adaptive-effort/analyze_metrics.py --dist     # distribution
-python3 ~/.hermes/plugins/adaptive-effort/analyze_metrics.py --last 20  # recent
-python3 ~/.hermes/plugins/adaptive-effort/analyze_metrics.py --effort max  # filter
+python3 ~/programming/python/hermes-plugin-adaptive-effort/analyze_metrics.py
+python3 ~/programming/python/hermes-plugin-adaptive-effort/analyze_metrics.py --dist
+python3 ~/programming/python/hermes-plugin-adaptive-effort/analyze_metrics.py --last 20
+python3 ~/programming/python/hermes-plugin-adaptive-effort/analyze_metrics.py --effort max
 ```
+
+For an installed copy, use `~/.hermes/plugins/adaptive-effort/analyze_metrics.py`
+(or the directory Hermes installed it to).
+
+## User override / known limitation
+
+The plugin is designed to be **per-message**: it overrides the resolved session
+default for each user message, so a simple question is cheap and a complex task
+gets full reasoning.
+
+Hermes 0.23.6 does not expose an explicit `/reasoning` or `--reasoning` choice
+to `llm_request` middleware. In an end-to-end test, both `--reasoning high` and
+`--reasoning none` arrived at the middleware as the default
+`reasoning_effort: medium`, so the plugin cannot tell an explicit override from
+the default and applies its own tier. `respect_explicit_reasoning` is therefore
+a no-op on this Hermes version; it is kept for future versions that pass
+`reasoning_config` in the request/context.
+
+If you need a hard per-session override, disable the plugin for that session
+(`ADAPTIVE_EFFORT_ENABLED=false`, or `hermes plugins disable
+hermes-plugin-adaptive-effort`) and set the reasoning level in Hermes.
 
 ## Troubleshooting
 
-**Plugin not working after install?**
-- Restart Hermes (gateway: `/restart`, CLI: relaunch). Plugins load at startup.
-- Check it's enabled: `hermes plugins list`
-- Check logs: `grep adaptive-effort ~/.hermes/logs/gateway.log`
+**Plugin not working after restart?**
+- Check it is enabled: `hermes plugins list` (look for
+  `hermes-plugin-adaptive-effort`).
+- Restart the gateway or relaunch the CLI; plugins load at startup.
+- Check logs: `grep adaptive-effort ~/.hermes/logs/gateway.log`.
+- Run `hermes plugins validate .` and `hermes plugins doctor .` from the repo.
 
 **bge-m3 not detected?**
-- Verify Ollama is running: `ollama list` (should show `bge-m3`)
-- Check the model is pulled: `ollama pull bge-m3`
-- The first request may take 10-15s (cold model load). Subsequent requests are fast.
-- If Ollama is not available, the plugin falls back to MiniLM or heuristic.
+- `ollama list` should show `bge-m3`; pull it with `ollama pull bge-m3`.
+- Ollama must be reachable at `ADAPTIVE_EFFORT_OLLAMA_BASE_URL`.
+- The first request may take 10–15s (cold model load); the plugin falls back to
+  MiniLM or heuristic if Ollama is unavailable.
 
 **Embedding classifier not loading?**
-- Check logs for the backend selection message
-- The plugin falls back silently to heuristic if no embedding backend is available
+- The plugin falls back silently to the heuristic backend when no embedding
+  model is available; check the metrics `backend` field to see which one ran.
 
-**Want to disable for a specific model?**
-Edit `_model_family()` in `__init__.py` and remove the family entry.
+**Want to disable for one model?**
+- The plugin does not support per-model allow/deny in this version. Disable it
+  globally or adjust the score thresholds/backends. (A per-model exclusion list
+  is a natural next extension.)
+
+## Development
+
+```bash
+cd ~/programming/python/hermes-plugin-adaptive-effort
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt pytest
+.venv/bin/python -m pytest -q
+hermes plugins validate .
+hermes plugins doctor .
+```
+
+The test suite covers scoring, classification, config precedence, provider
+mappers, metrics, middleware extraction, and the CLI. The plugin has no core
+Python dependencies; embedding backends are optional imports.
 
 ## License
 
