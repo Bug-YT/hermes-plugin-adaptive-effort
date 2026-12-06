@@ -1,12 +1,13 @@
 name: hermes-plugin-adaptive-effort
-version: 2.1.0
+version: 2.2.0
 manifest_version: 2
 api_version: 1
 kind: standalone
 description: >
   Per-message reasoning effort for Hermes Agent. Scores each user message and
-  injects a low/high/max reasoning control for the current turn. Supports 9
-  model families and three local classifier backends.
+  injects a low/high/max reasoning control for the current turn, carrying the
+  highest previous effort forward by default. Supports 9 model families and
+  three local classifier backends.
 author: viz-A-viz
 license: MIT
 homepage: https://github.com/viz-A-viz/hermes-plugin-adaptive-effort
@@ -42,7 +43,27 @@ config_schema:
   history_turns:
     type: int
     default: 3
-    description: Number of previous user turns used for context.
+    description: Number of previous user turns used for the current classifier's context boost.
+  conversation_effort:
+    type: bool
+    default: true
+    description: Combine previous user-message efforts into the current effort.
+  conversation_history_turns:
+    type: int
+    default: 0
+    description: "Previous user messages to consider; 0 = all (up to conversation_history_cap)."
+  conversation_history_cap:
+    type: int
+    default: 100
+    description: Hard cap on previous user messages considered per turn (minimum 1).
+  conversation_aggregation:
+    type: str
+    default: max
+    description: "How previous efforts combine: max | weighted | mean."
+  conversation_decay:
+    type: number
+    default: 0.75
+    description: "Recency decay for weighted/mean (0 < decay <= 1)."
   metrics_enabled:
     type: bool
     default: true

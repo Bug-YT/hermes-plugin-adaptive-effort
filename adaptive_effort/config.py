@@ -80,6 +80,11 @@ class Settings:
     policy: ScoringPolicy = field(default_factory=ScoringPolicy)
     use_history: bool = True
     history_turns: int = 3
+    conversation_effort: bool = True
+    conversation_history_turns: int = 0
+    conversation_history_cap: int = 100
+    conversation_aggregation: str = "max"
+    conversation_decay: float = 0.75
     metrics_enabled: bool = True
     log_message_content: bool = True
     metrics_path: Path = field(default_factory=lambda: _DEFAULT_METRICS)
@@ -139,6 +144,65 @@ def load_settings(ctx: Any = None, environ: Optional[Mapping[str, str]] = None) 
             _as_int,
         ),
     )
+
+    conversation_effort = _resolve(
+        ctx,
+        env,
+        "conversation_effort",
+        "ADAPTIVE_EFFORT_CONVERSATION_EFFORT",
+        True,
+        _as_bool,
+    )
+    conversation_history_turns = max(
+        0,
+        _resolve(
+            ctx,
+            env,
+            "conversation_history_turns",
+            "ADAPTIVE_EFFORT_CONVERSATION_HISTORY_TURNS",
+            0,
+            _as_int,
+        ),
+    )
+    conversation_history_cap = _resolve(
+        ctx,
+        env,
+        "conversation_history_cap",
+        "ADAPTIVE_EFFORT_CONVERSATION_HISTORY_CAP",
+        100,
+        _as_int,
+    )
+    if conversation_history_cap <= 0:
+        conversation_history_cap = 100
+    conversation_aggregation = str(
+        _resolve(
+            ctx,
+            env,
+            "conversation_aggregation",
+            "ADAPTIVE_EFFORT_CONVERSATION_AGGREGATION",
+            "max",
+            lambda value, default: str(value).strip().lower(),
+        )
+    )
+    if conversation_aggregation not in {"max", "weighted", "mean"}:
+        logger.warning(
+            "adaptive-effort: unknown conversation_aggregation %r; using max",
+            conversation_aggregation,
+        )
+        conversation_aggregation = "max"
+    conversation_decay = _resolve(
+        ctx,
+        env,
+        "conversation_decay",
+        "ADAPTIVE_EFFORT_CONVERSATION_DECAY",
+        0.75,
+        _as_float,
+    )
+    if not 0 < conversation_decay <= 1:
+        logger.warning(
+            "adaptive-effort: conversation_decay must be in (0, 1]; using 0.75"
+        )
+        conversation_decay = 0.75
 
     metrics_enabled = _resolve(
         ctx, env, "metrics_enabled", "ADAPTIVE_EFFORT_METRICS_ENABLED", True, _as_bool
@@ -203,6 +267,11 @@ def load_settings(ctx: Any = None, environ: Optional[Mapping[str, str]] = None) 
         policy=ScoringPolicy(low_below=low_below, high_below=high_below),
         use_history=use_history,
         history_turns=history_turns,
+        conversation_effort=conversation_effort,
+        conversation_history_turns=conversation_history_turns,
+        conversation_history_cap=conversation_history_cap,
+        conversation_aggregation=conversation_aggregation,
+        conversation_decay=conversation_decay,
         metrics_enabled=metrics_enabled,
         log_message_content=log_message_content,
         metrics_path=metrics_path,

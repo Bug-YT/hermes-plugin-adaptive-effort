@@ -6,7 +6,7 @@ Three classifier backends (bge-m3 via Ollama, MiniLM via sentence-transformers,
 or a dependency-free heuristic) and nine model families are supported.
 
 **Status:** plugin manifest v2 with a real `llm_request` middleware (no
-monkeypatching of Hermes internals). 99 tests pass, `hermes plugins validate`
+monkeypatching of Hermes internals). 113 tests pass, `hermes plugins validate`
 and `hermes plugins doctor` pass, and request injection was verified end-to-end
 against a local OpenAI-compatible provider.
 
@@ -24,6 +24,7 @@ against a local OpenAI-compatible provider.
 adaptive_effort/
   config.py            Settings, env/settings precedence, validation
   middleware.py        llm_request callback + last-user-message extraction
+  conversation.py      conversation-level effort carryover
   classification/      Classifier interface, heuristic, embedding backends
   scoring/             Deterministic heuristic scorer and scoring policy
   providers/           Model-family registry + per-family request mappers
@@ -140,6 +141,27 @@ ambiguous cases.
 Defaults: `low_below = 0.0`, `high_below = 0.15`. Both are configurable per
 environment or plugin settings.
 
+## Conversation carryover
+
+By default the plugin also considers previous user messages in the same
+session. Each previous message is scored with the fast heuristic classifier
+(not the embedding model, to keep turns cheap), and its effort is combined
+with the current score:
+
+- **`max`** (default): final effort = max(current, highest previous effort). A
+  short follow-up in a complex thread stays high/max.
+- **`weighted`**: recency-weighted average of previous efforts (default decay
+  0.75); recent messages count more. The current effort remains a floor.
+- **`mean`**: simple average of previous efforts.
+
+`conversation_history_turns=0` means all previous user messages, up to
+`conversation_history_cap` (default 100). Set it to N to use only the last N
+user turns. Set `conversation_effort=false` to disable the feature. The current
+message's own effort is never lowered.
+
+The metrics line includes a `conversation:` signal, for example
+`conversation: previous=2 [max,low] -> max (mode=max)`.
+
 ## Configuration
 
 Environment variables take precedence over plugin settings; plugin settings
@@ -152,6 +174,11 @@ take precedence over defaults.
 | Low threshold | `ADAPTIVE_EFFORT_LOW_BELOW` | `0.0` |
 | High threshold | `ADAPTIVE_EFFORT_HIGH_BELOW` | `0.15` |
 | History turns | `ADAPTIVE_EFFORT_HISTORY_TURNS` | `3` |
+| Conversation carryover | `ADAPTIVE_EFFORT_CONVERSATION_EFFORT` | `true` |
+| Conversation history | `ADAPTIVE_EFFORT_CONVERSATION_HISTORY_TURNS` | `0` (all up to cap) |
+| Conversation cap | `ADAPTIVE_EFFORT_CONVERSATION_HISTORY_CAP` | `100` |
+| Conversation aggregation | `ADAPTIVE_EFFORT_CONVERSATION_AGGREGATION` | `max` |
+| Conversation decay | `ADAPTIVE_EFFORT_CONVERSATION_DECAY` | `0.75` |
 | Metrics enabled | `ADAPTIVE_EFFORT_METRICS_ENABLED` | `true` |
 | Log message text | `ADAPTIVE_EFFORT_LOG_MESSAGE_CONTENT` | `true` |
 | Metrics path | `ADAPTIVE_EFFORT_METRICS_PATH` | `~/.hermes/logs/adaptive-effort.jsonl` |

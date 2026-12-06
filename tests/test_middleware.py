@@ -64,6 +64,15 @@ def test_extract_last_user_message():
         )
         == "Do the thing"
     )
+    assert (
+        extract_last_user_message(
+            [
+                {"role": "user", "content": None},
+                {"role": "user", "content": "second"},
+            ]
+        )
+        == "second"
+    )
 
 
 def test_history_before_excludes_current_message():
@@ -292,3 +301,99 @@ def test_metrics_can_be_disabled(tmp_path):
         api_mode="chat_completions",
     )
     assert not (tmp_path / "metrics.jsonl").exists()
+
+
+def _conversation_messages():
+    return {
+        "model": "k3",
+        "messages": [
+            {
+                "role": "user",
+                "content": (
+                    "Implement and deploy a distributed microservice system. "
+                    "Analyze trade-offs, optimize for scalability, handle concurrency."
+                ),
+            },
+            {"role": "assistant", "content": "Sure."},
+            {"role": "user", "content": "thanks"},
+            {"role": "assistant", "content": "You're welcome."},
+            {"role": "user", "content": "привет"},
+        ],
+    }
+
+
+def test_conversation_carryover_raises_simple_follow_up(tmp_path):
+    settings = _settings(
+        tmp_path,
+        metrics_enabled=False,
+        use_history=False,
+        history_turns=0,
+    )
+    middleware_fn = make_middleware(settings)
+    result = middleware_fn(
+        request=_conversation_messages(),
+        model="k3",
+        api_mode="chat_completions",
+    )
+    assert result is not None
+    assert result["request"]["reasoning_effort"] == "max"
+
+
+def test_conversation_carryover_can_be_disabled(tmp_path):
+    settings = _settings(
+        tmp_path,
+        metrics_enabled=False,
+        use_history=False,
+        history_turns=0,
+        conversation_effort=False,
+    )
+    middleware_fn = make_middleware(settings)
+    result = middleware_fn(
+        request=_conversation_messages(),
+        model="k3",
+        api_mode="chat_completions",
+    )
+    assert result is not None
+    assert result["request"]["extra_body"]["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in result["request"]
+
+
+def test_conversation_history_limit_and_cap(tmp_path):
+    base_settings = dict(
+        metrics_enabled=False,
+        use_history=False,
+        history_turns=0,
+    )
+
+    limited = _settings(tmp_path, **base_settings, conversation_history_turns=1)
+    limited_fn = make_middleware(limited)
+    limited_result = limited_fn(
+        request=_conversation_messages(),
+        model="k3",
+        api_mode="chat_completions",
+    )
+    assert limited_result is not None
+    assert "reasoning_effort" not in limited_result["request"]
+
+    capped = _settings(tmp_path, **base_settings, conversation_history_cap=1)
+    capped_fn = make_middleware(capped)
+    capped_result = capped_fn(
+        request=_conversation_messages(),
+        model="k3",
+        api_mode="chat_completions",
+    )
+    assert capped_result is not None
+    assert "reasoning_effort" not in capped_result["request"]
+
+
+def test_metrics_include_conversation_signal(tmp_path):
+    settings = _settings(tmp_path, use_history=False, history_turns=0)
+    middleware_fn = make_middleware(settings)
+    middleware_fn(
+        request=_conversation_messages(),
+        model="k3",
+        api_mode="chat_completions",
+    )
+    entry = json.loads((tmp_path / "metrics.jsonl").read_text(encoding="utf-8"))
+    assert entry["effort"] == "max"
+    assert any(signal.startswith("conversation:") for signal in entry["signals"])

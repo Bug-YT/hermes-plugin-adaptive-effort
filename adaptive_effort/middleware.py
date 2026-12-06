@@ -5,10 +5,12 @@ from __future__ import annotations
 import copy
 import logging
 from functools import lru_cache
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from .classification import build_classifier
+from .classification.heuristic import HeuristicClassifier
 from .config import Settings, load_settings
+from .conversation import combine_conversation
 from .metrics import write_decision
 from .providers import apply_effort, detect_family
 from .scoring import Score
@@ -18,23 +20,29 @@ logger = logging.getLogger(__name__)
 _CRON_HEADER = "[IMPORTANT: You are running as a scheduled cron job"
 
 
+def _content_text(content: Any) -> str:
+    """Extract text from a string or a list of content parts."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(
+            str(part.get("text", ""))
+            for part in content
+            if isinstance(part, Mapping) and part.get("type") == "text"
+        )
+    return ""
+
+
 def extract_last_user_message(messages: Sequence[Any]) -> str:
     """Return the text of the last user message, stripping cron boilerplate."""
     for message in reversed(messages or []):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
         content = message.get("content", "")
-        if isinstance(content, str):
-            text = content
-        elif isinstance(content, list):
-            parts = [
-                part.get("text", "")
-                for part in content
-                if isinstance(part, dict) and part.get("type") == "text"
-            ]
-            text = " ".join(str(part) for part in parts)
-        else:
+        if not isinstance(content, (str, list)):
             continue
+
+        text = _content_text(content)
 
         if text.startswith(_CRON_HEADER):
             close_idx = text.find("]\n\n")
@@ -42,6 +50,39 @@ def extract_last_user_message(messages: Sequence[Any]) -> str:
                 text = text[close_idx + 3:]
         return text
     return ""
+
+
+def extract_previous_user_messages(
+    messages: Sequence[Any],
+    *,
+    limit: int = 0,
+    cap: int = 100,
+) -> list[str]:
+    """Return previous user texts, oldest first, excluding the current message.
+
+    ``limit`` counts user turns (0 = all).  ``cap`` bounds the result for very
+    long sessions; the final *cap* messages are kept.
+    """
+    last_user_index = None
+    for index, message in enumerate(messages or []):
+        if isinstance(message, dict) and message.get("role") == "user":
+            last_user_index = index
+    if last_user_index is None:
+        return []
+
+    texts: list[str] = []
+    for message in messages[:last_user_index]:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        text = _content_text(message.get("content", "")).strip()
+        if text:
+            texts.append(text)
+
+    if limit and limit > 0:
+        texts = texts[-limit:]
+    if cap and cap > 0:
+        texts = texts[-cap:]
+    return texts
 
 
 def _history_before(messages: Sequence[Any], limit: int) -> list[dict[str, Any]]:
@@ -105,6 +146,9 @@ def make_middleware(
 ):
     """Build the ``llm_request`` middleware callback."""
     classifier = classifier or build_classifier(settings)
+    # Previous messages are scored with the cheap, dependency-free heuristic so
+    # conversation carryover does not require an embedding model per turn.
+    history_classifier = HeuristicClassifier(policy=settings.policy, history_turns=0)
 
     def on_llm_request(**kwargs: Any) -> Optional[dict[str, Any]]:
         request = kwargs.get("request")
@@ -138,6 +182,25 @@ def make_middleware(
 
         history = _history_before(messages, settings.history_turns) if settings.use_history else None
         score: Score = classifier.classify(user_message, history)
+
+        if settings.conversation_effort:
+            previous_messages = extract_previous_user_messages(
+                messages,
+                limit=settings.conversation_history_turns,
+                cap=settings.conversation_history_cap,
+            )
+            if previous_messages:
+                previous_scores = [
+                    history_classifier.classify(message, None)
+                    for message in previous_messages
+                ]
+                score = combine_conversation(
+                    score,
+                    previous_scores,
+                    mode=settings.conversation_aggregation,
+                    decay=settings.conversation_decay,
+                    policy=settings.policy,
+                )
 
         updated_request = copy.deepcopy(request)
         applied_family = apply_effort(updated_request, score.effort, model)

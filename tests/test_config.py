@@ -25,6 +25,45 @@ def test_defaults():
     assert settings.metrics_path == Path.home() / ".hermes" / "logs" / "adaptive-effort.jsonl"
 
 
+def test_conversation_defaults():
+    settings = load_settings(environ={})
+    assert settings.conversation_effort is True
+    assert settings.conversation_history_turns == 0
+    assert settings.conversation_history_cap == 100
+    assert settings.conversation_aggregation == "max"
+    assert settings.conversation_decay == 0.75
+
+
+def test_conversation_environment_overrides():
+    settings = load_settings(
+        environ={
+            "ADAPTIVE_EFFORT_CONVERSATION_EFFORT": "false",
+            "ADAPTIVE_EFFORT_CONVERSATION_HISTORY_TURNS": "5",
+            "ADAPTIVE_EFFORT_CONVERSATION_HISTORY_CAP": "10",
+            "ADAPTIVE_EFFORT_CONVERSATION_AGGREGATION": "weighted",
+            "ADAPTIVE_EFFORT_CONVERSATION_DECAY": "0.5",
+        }
+    )
+    assert settings.conversation_effort is False
+    assert settings.conversation_history_turns == 5
+    assert settings.conversation_history_cap == 10
+    assert settings.conversation_aggregation == "weighted"
+    assert settings.conversation_decay == 0.5
+
+
+def test_invalid_conversation_settings_fall_back_to_defaults():
+    settings = load_settings(
+        environ={
+            "ADAPTIVE_EFFORT_CONVERSATION_AGGREGATION": "bogus",
+            "ADAPTIVE_EFFORT_CONVERSATION_DECAY": "0",
+            "ADAPTIVE_EFFORT_CONVERSATION_HISTORY_CAP": "0",
+        }
+    )
+    assert settings.conversation_aggregation == "max"
+    assert settings.conversation_decay == 0.75
+    assert settings.conversation_history_cap == 100
+
+
 def test_environment_overrides():
     settings = load_settings(
         environ={
